@@ -1,4 +1,4 @@
-# YAML — .github/workflows/build-ipa.yml — GitHub Actions/macOS
+
 name: Gerar IPA
 
 on:
@@ -7,6 +7,7 @@ on:
     paths:
       - '.github/workflows/build-ipa.yml'
       - 'Avatar-3105-projeto.zip'
+      - 'Avatar-3105-atualizado.zip'
 
 permissions:
   contents: read
@@ -18,7 +19,7 @@ concurrency:
 jobs:
   build:
     runs-on: macos-15
-    timeout-minutes: 30
+    timeout-minutes: 40
 
     defaults:
       run:
@@ -26,45 +27,67 @@ jobs:
 
     steps:
       - name: Baixar repositorio
-        uses: actions/checkout@v7.0.1
+        uses: actions/checkout@v4
 
-      - name: Extrair projeto do ZIP
+      - name: Extrair e localizar projeto
         run: |
           set -euo pipefail
-          test -f Avatar-3105-projeto.zip
 
-          unzip -q Avatar-3105-projeto.zip \
-            -d "$RUNNER_TEMP/avatar-build"
+          mkdir -p "$RUNNER_TEMP/avatar-build"
 
-          project_dir="$RUNNER_TEMP/avatar-build/Avatar-3105"
+          if [ -f Avatar-3105-atualizado.zip ]; then
+            ZIP_FILE="Avatar-3105-atualizado.zip"
+          elif [ -f Avatar-3105-projeto.zip ]; then
+            ZIP_FILE="Avatar-3105-projeto.zip"
+          else
+            echo "::error::Arquivo ZIP do projeto não encontrado."
+            exit 1
+          fi
 
-          test -d "$project_dir/ThreeOneOSFive.xcodeproj"
-          test -f "$project_dir/scripts/validate_project.py"
+          unzip -q "$ZIP_FILE" -d "$RUNNER_TEMP/avatar-build"
 
-          echo "PROJECT_ROOT=$project_dir" >> "$GITHUB_ENV"
+          PROJECT_FILE=$(find "$RUNNER_TEMP/avatar-build" \
+            -path '*/ThreeOneOSFive.xcodeproj/project.pbxproj' \
+            -print -quit)
+
+          if [ -z "$PROJECT_FILE" ]; then
+            echo "::error::Projeto Xcode não encontrado."
+            exit 1
+          fi
+
+          PROJECT_ROOT=$(dirname "$(dirname "$PROJECT_FILE")")
+
+          test -f "$PROJECT_ROOT/scripts/validate_project.py"
+          test -f "$PROJECT_ROOT/scripts/build-ipa.sh"
+
+          echo "PROJECT_ROOT=$PROJECT_ROOT" >> "$GITHUB_ENV"
 
       - name: Preparar Xcode
         run: |
           set -euo pipefail
-
-          if [ -d /Applications/Xcode_16.4.app/Contents/Developer ]; then
-            sudo xcode-select -s \
-              /Applications/Xcode_16.4.app/Contents/Developer
-          fi
-
           xcodebuild -version
 
-      - name: Conferir arquivos
-        run: python3 "$PROJECT_ROOT/scripts/validate_project.py"
+      - name: Validar projeto
+        run: |
+          python3 "$PROJECT_ROOT/scripts/validate_project.py"
 
       - name: Executar testes
-        run: bash "$PROJECT_ROOT/scripts/test-core.sh"
+        run: |
+          bash "$PROJECT_ROOT/scripts/test-core.sh"
 
-      - name: Compilar e gerar IPA
-        run: bash "$PROJECT_ROOT/scripts/build-ipa.sh"
+      - name: Compilar IPA
+        run: |
+          bash "$PROJECT_ROOT/scripts/build-ipa.sh"
+
+      - name: Verificar IPA
+        run: |
+          set -euo pipefail
+          test -s "$PROJECT_ROOT/build/export/Avatar-unsigned.ipa"
+          test -s "$PROJECT_ROOT/build/export/BUILD-INFO.txt"
+          unzip -t "$PROJECT_ROOT/build/export/Avatar-unsigned.ipa"
 
       - name: Disponibilizar IPA
-        uses: actions/upload-artifact@v7.0.2
+        uses: actions/upload-artifact@v4
         with:
           name: Avatar-IPA-sem-assinatura
           path: |
@@ -73,10 +96,11 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-      - name: Disponibilizar log
-        if: always() && env.PROJECT_ROOT != ''
-        uses: actions/upload-artifact@v7.0.2
+      - name: Salvar log
+        if: always()
+        uses: actions/upload-artifact@v4
         with:
           name: Avatar-build-log
           path: ${{ env.PROJECT_ROOT }}/build/xcodebuild.log
           if-no-files-found: ignore
+          retention-days: 7
